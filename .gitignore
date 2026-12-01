@@ -27,3 +27,7 @@ backend/.env
 build/
 .flutter-plugins
 .flutter-plugins-dependencies
+
+# Backend
+backend/node_modules/
+backend/.env
