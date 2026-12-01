@@ -3,6 +3,8 @@ import '../../core/theme/app_theme.dart';
 import '../../core/network/api_service.dart';
 import '../../models/transit_models.dart';
 import '../../widgets/raasta_widgets.dart';
+import 'route_planner_tab.dart';
+import 'live_map_tab.dart';
 
 class PassengerShell extends StatefulWidget {
   final String userName;
@@ -14,18 +16,37 @@ class PassengerShell extends StatefulWidget {
 
 class _PassengerShellState extends State<PassengerShell> {
   int _currentIndex = 0;
+  TransitRouteModel? _selectedMapRoute;
 
   @override
   Widget build(BuildContext context) {
     final pages = [
+      // Index 0: Home Dashboard
       _PassengerHomeTab(
         userName: widget.userName,
         onSwitchTab: (index) => setState(() => _currentIndex = index),
       ),
-      const _PlaceholderTab(title: 'Plan Your Journey (Routes)', icon: Icons.alt_route_rounded),
-      const _PlaceholderTab(title: 'Live OpenStreetMap View', icon: Icons.map_outlined),
-      const _PlaceholderTab(title: 'RaastaLink AI Assistant', icon: Icons.chat_bubble_outline_rounded),
-      const _PlaceholderTab(title: 'Commuter Profile & SOS', icon: Icons.person_outline_rounded),
+      // Index 1: Routes Planner (Wired!)
+      RoutePlannerTab(
+        onTrackOnMap: (route) {
+          setState(() {
+            _selectedMapRoute = route;
+            _currentIndex = 2; // Automatically switches to Live Map tab
+          });
+        },
+      ),
+      // Index 2: Live OpenStreetMap (Wired!)
+      LiveMapTab(activeRoute: _selectedMapRoute),
+      // Index 3: AI Chat Placeholder
+      const _PlaceholderTab(
+        title: 'RaastaLink AI Assistant',
+        icon: Icons.chat_bubble_outline_rounded,
+      ),
+      // Index 4: Profile & SOS Placeholder
+      const _PlaceholderTab(
+        title: 'Commuter Profile & SOS',
+        icon: Icons.person_outline_rounded,
+      ),
     ];
 
     return Scaffold(
@@ -44,11 +65,27 @@ class _PassengerShellState extends State<PassengerShell> {
           selectedFontSize: 11.5,
           unselectedFontSize: 11.5,
           items: const [
-            BottomNavigationBarItem(icon: Icon(Icons.home_outlined), activeIcon: Icon(Icons.home_rounded), label: 'Home'),
-            BottomNavigationBarItem(icon: Icon(Icons.alt_route_rounded), label: 'Routes'),
-            BottomNavigationBarItem(icon: Icon(Icons.map_outlined), label: 'Live Map'),
-            BottomNavigationBarItem(icon: Icon(Icons.chat_bubble_outline_rounded), label: 'AI Chat'),
-            BottomNavigationBarItem(icon: Icon(Icons.person_outline_rounded), label: 'Profile'),
+            BottomNavigationBarItem(
+              icon: Icon(Icons.home_outlined),
+              activeIcon: Icon(Icons.home_rounded),
+              label: 'Home',
+            ),
+            BottomNavigationBarItem(
+              icon: Icon(Icons.alt_route_rounded),
+              label: 'Routes',
+            ),
+            BottomNavigationBarItem(
+              icon: Icon(Icons.map_outlined),
+              label: 'Live Map',
+            ),
+            BottomNavigationBarItem(
+              icon: Icon(Icons.chat_bubble_outline_rounded),
+              label: 'AI Chat',
+            ),
+            BottomNavigationBarItem(
+              icon: Icon(Icons.person_outline_rounded),
+              label: 'Profile',
+            ),
           ],
         ),
       ),
@@ -87,7 +124,6 @@ class _PassengerHomeTabState extends State<_PassengerHomeTab> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Header Row ("Hello, Hammad" + Initials Avatar)
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
@@ -130,8 +166,6 @@ class _PassengerHomeTabState extends State<_PassengerHomeTab> {
             ],
           ),
           const SizedBox(height: 20),
-
-          // Search Bar (Tapping switches to Routes Planner tab)
           GestureDetector(
             onTap: () => widget.onSwitchTab(1),
             child: Container(
@@ -154,8 +188,6 @@ class _PassengerHomeTabState extends State<_PassengerHomeTab> {
             ),
           ),
           const SizedBox(height: 20),
-
-          // 2x2 Quick Action Grid
           GridView.count(
             crossAxisCount: 2,
             shrinkWrap: true,
@@ -207,8 +239,6 @@ class _PassengerHomeTabState extends State<_PassengerHomeTab> {
             ],
           ),
           const SizedBox(height: 24),
-
-          // Active Nearby Shuttle Section Header
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
@@ -234,8 +264,6 @@ class _PassengerHomeTabState extends State<_PassengerHomeTab> {
             ],
           ),
           const SizedBox(height: 12),
-
-          // Dynamic Route Card Loaded from ApiService (Mock or Live Backend)
           FutureBuilder<List<TransitRouteModel>>(
             future: _routesFuture,
             builder: (context, snapshot) {
@@ -333,8 +361,6 @@ class _PassengerHomeTabState extends State<_PassengerHomeTab> {
             },
           ),
           const SizedBox(height: 16),
-
-          // Ask RaastaLink AI Assistant Banner
           GestureDetector(
             onTap: () => widget.onSwitchTab(3),
             child: Container(

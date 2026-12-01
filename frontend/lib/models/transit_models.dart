@@ -24,6 +24,32 @@ class UserModel {
   }
 }
 
+class RouteStopModel {
+  final int seq;
+  final String name;
+  final double lat;
+  final double lng;
+  final int segmentFare;
+
+  RouteStopModel({
+    required this.seq,
+    required this.name,
+    required this.lat,
+    required this.lng,
+    this.segmentFare = 50,
+  });
+
+  factory RouteStopModel.fromJson(Map<String, dynamic> json) {
+    return RouteStopModel(
+      seq: json['seq'] ?? 1,
+      name: json['name'] ?? 'Stop',
+      lat: (json['lat'] as num?)?.toDouble() ?? 31.4697,
+      lng: (json['lng'] as num?)?.toDouble() ?? 74.2728,
+      segmentFare: json['segmentFare'] ?? 50,
+    );
+  }
+}
+
 class TransitRouteModel {
   final String id;
   final String code;
@@ -34,6 +60,7 @@ class TransitRouteModel {
   final int etaMinutes;
   final int boardedSeats;
   final int totalSeats;
+  final List<RouteStopModel> stops;
 
   TransitRouteModel({
     required this.id,
@@ -45,9 +72,11 @@ class TransitRouteModel {
     this.etaMinutes = 3,
     this.boardedSeats = 16,
     this.totalSeats = 40,
+    this.stops = const [],
   });
 
   factory TransitRouteModel.fromJson(Map<String, dynamic> json) {
+    final rawStops = json['stops'] as List<dynamic>? ?? [];
     return TransitRouteModel(
       id: json['id'] ?? json['_id'] ?? '',
       code: json['code'] ?? 'C-1',
@@ -58,6 +87,7 @@ class TransitRouteModel {
       etaMinutes: json['etaMinutes'] ?? 4,
       boardedSeats: json['boardedSeats'] ?? 16,
       totalSeats: json['totalSeats'] ?? 40,
+      stops: rawStops.map((s) => RouteStopModel.fromJson(s)).toList(),
     );
   }
 }
