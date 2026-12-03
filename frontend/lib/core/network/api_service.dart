@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../constants/api_constants.dart';
@@ -44,8 +45,9 @@ class ApiService {
       );
     }
 
-    final res = await _dio.post('/auth/login', data: {
+    final res = await _dio.post('/api/auth/login', data: {
       'identifier': identifier,
+      'email': identifier,
       'password': password,
     });
     await _storage.write(key: 'jwt_token', value: res.data['token']);
@@ -70,7 +72,7 @@ class ApiService {
       );
     }
 
-    final res = await _dio.post('/auth/register', data: {
+    final res = await _dio.post('/api/auth/register', data: {
       'name': name,
       'email': email,
       'phone': phone,
@@ -133,12 +135,83 @@ class ApiService {
       }).toList();
     }
 
-    final res = await _dio.get('/routes', queryParameters: {
+    final res = await _dio.get('/api/routes', queryParameters: {
       if (origin != null && origin.isNotEmpty) 'origin': origin,
       if (destination != null && destination.isNotEmpty) 'destination': destination,
     });
-    final list = res.data as List<dynamic>;
+    final rawData = res.data;
+    final List<dynamic> list = rawData is List
+        ? rawData
+        : (rawData['routes'] ?? rawData['data'] ?? []) as List<dynamic>;
     return list.map((e) => TransitRouteModel.fromJson(e)).toList();
+  }
+
+  Future<List<dynamic>> fetchBuses() async {
+    if (ApiConstants.useMockData) {
+      await Future.delayed(const Duration(milliseconds: 250));
+      return [
+        {
+          'id': 'b1',
+          'busNumber': 'LHR-409',
+          'operatorName': 'Al-Buraq Transit',
+          'capacity': 40,
+          'status': 'active',
+        },
+      ];
+    }
+
+    final res = await _dio.get('/api/buses');
+    final data = res.data;
+    if (data is Map && data['buses'] is List) {
+      return List<dynamic>.from(data['buses'] as List);
+    }
+    return [];
+  }
+
+  Future<String> startTripWithIds({
+    required String busId,
+    required String routeId,
+    double? lat,
+    double? lng,
+  }) async {
+    if (ApiConstants.useMockData) {
+      await Future.delayed(const Duration(milliseconds: 350));
+      return 'TR-${DateTime.now().millisecondsSinceEpoch.toString().substring(9)}';
+    }
+
+    final payload = <String, dynamic>{
+      'busId': busId,
+      'routeId': routeId,
+    };
+    if (lat != null) payload['lat'] = lat;
+    if (lng != null) payload['lng'] = lng;
+
+    final res = await _dio.post('/api/trips/start', data: payload);
+    final data = res.data;
+    if (data is Map && data['trip'] is Map) {
+      final trip = data['trip'] as Map;
+      return (trip['_id'] ?? trip['id'] ?? 'ACTIVE').toString();
+    }
+    return 'ACTIVE';
+  }
+
+  Future<void> endTripById({
+    required String tripId,
+    double? lat,
+    double? lng,
+  }) async {
+    if (ApiConstants.useMockData) {
+      await Future.delayed(const Duration(milliseconds: 250));
+      return;
+    }
+
+    final payload = <String, dynamic>{
+      'tripId': tripId,
+    };
+    if (lat != null) payload['lat'] = lat;
+    if (lng != null) payload['lng'] = lng;
+
+    await _dio.post('/api/trips/end', data: payload);
   }
 
   Future<String> startTrip({
@@ -146,24 +219,11 @@ class ApiService {
     required String routeId,
     String? driverId,
   }) async {
-    if (ApiConstants.useMockData) {
-      await Future.delayed(const Duration(milliseconds: 350));
-      return 'TR-${DateTime.now().millisecondsSinceEpoch.toString().substring(9)}';
-    }
-    final res = await _dio.post('/trips/start', data: {
-      'busId': busId,
-      'routeId': routeId,
-      'driverId': ?driverId,
-    });
-    return res.data['tripCode'] ?? res.data['tripId'] ?? 'TR-8804';
+    return startTripWithIds(busId: busId, routeId: routeId);
   }
 
   Future<void> endTrip(String tripId) async {
-    if (ApiConstants.useMockData) {
-      await Future.delayed(const Duration(milliseconds: 250));
-      return;
-    }
-    await _dio.post('/trips/end', data: {'tripId': tripId});
+    return endTripById(tripId: tripId);
   }
 
   Future<int> syncOfflineTelemetry({
@@ -174,7 +234,7 @@ class ApiService {
       await Future.delayed(const Duration(milliseconds: 400));
       return points.length;
     }
-    final res = await _dio.post('/telemetry/sync', data: {
+    final res = await _dio.post('/api/telemetry/sync', data: {
       'tripId': tripId,
       'points': points,
     });
@@ -190,10 +250,13 @@ class ApiService {
       await Future.delayed(const Duration(milliseconds: 350));
       return;
     }
-    await _dio.post('/buses', data: {
+    await _dio.post('/api/buses', data: {
       'busNumber': busNumber,
+      'registrationNumber': 'LEA-${DateTime.now().millisecondsSinceEpoch.toString().substring(9)}',
       'operatorName': operatorName,
       'capacity': capacity,
+      'type': 'standard',
+      'status': 'active',
     });
   }
 
@@ -207,14 +270,29 @@ class ApiService {
       await Future.delayed(const Duration(milliseconds: 350));
       return;
     }
-    await _dio.post('/routes', data: {
+    await _dio.post('/api/routes', data: {
       'code': code,
       'name': name,
-      'operatorName': operatorName,
       'fare': fare,
+      'totalSeats': 40,
+      'boardedSeats': 0,
+      'etaMinutes': 5,
+      'status': 'active',
       'stops': [
-        {'seq': 1, 'name': 'Terminal Stop A', 'lat': 31.4697, 'lng': 74.2728, 'segmentFare': 50},
-        {'seq': 2, 'name': 'Central Station B', 'lat': 31.5034, 'lng': 74.3312, 'segmentFare': fare},
+        {
+          'seq': 1,
+          'name': 'Thokar Niaz Baig',
+          'lat': 31.4720,
+          'lng': 74.2415,
+          'segmentFare': 50,
+        },
+        {
+          'seq': 2,
+          'name': 'Campus Bridge Canal',
+          'lat': 31.4985,
+          'lng': 74.3040,
+          'segmentFare': fare,
+        },
       ],
     });
   }

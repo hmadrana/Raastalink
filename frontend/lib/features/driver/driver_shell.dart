@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/network/api_service.dart';
 import '../../core/network/socket_service.dart';
+import '../../models/transit_models.dart';
 import '../../widgets/raasta_widgets.dart';
 import '../auth/login_screen.dart';
 
@@ -22,10 +24,62 @@ class _DriverShellState extends State<DriverShell> {
   bool _isOfflineSimulated = false;
   String? _activeTripCode;
 
+  TransitRouteModel? _assignedRoute;
+  String? _assignedBusId;
+  String _assignedBusNumber = 'LHR-409';
+  String _assignedOperator = 'Operator Test';
+  int _assignedCapacity = 40;
+
   Timer? _gpsTimer;
   double _lat = 31.4697;
   double _lng = 74.2728;
   final List<dynamic> _offlineQueue = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadAssignedFleetAndRoute();
+  }
+
+  Future<void> _loadAssignedFleetAndRoute() async {
+    try {
+      final routes = await _apiService.fetchRoutes();
+      final buses = await _apiService.fetchBuses();
+
+      if (!mounted) return;
+
+      TransitRouteModel? matchedRoute;
+      Map? matchedBus;
+
+      for (final rawBus in buses) {
+        if (rawBus is! Map) continue;
+        final busOp = (rawBus['operatorName'] ?? '').toString().trim().toLowerCase();
+        for (final route in routes) {
+          if (route.operatorName.trim().toLowerCase() == busOp) {
+            matchedBus = rawBus;
+            matchedRoute = route;
+            break;
+          }
+        }
+        if (matchedBus != null) break;
+      }
+
+      matchedRoute ??= routes.isNotEmpty ? routes.first : null;
+      if (matchedBus == null && buses.isNotEmpty && buses.first is Map) {
+        matchedBus = buses.first as Map;
+      }
+
+      setState(() {
+        if (matchedRoute != null) _assignedRoute = matchedRoute;
+        if (matchedBus != null) {
+          _assignedBusId = (matchedBus['id'] ?? matchedBus['_id'])?.toString();
+          _assignedBusNumber = (matchedBus['busNumber'] ?? 'LHR-409').toString();
+          _assignedOperator = (matchedBus['operatorName'] ?? 'Operator Test').toString();
+          _assignedCapacity = int.tryParse((matchedBus['capacity'] ?? 40).toString()) ?? 40;
+        }
+      });
+    } catch (_) {}
+  }
 
   void _startGpsLoop() {
     _gpsTimer?.cancel();
@@ -38,9 +92,9 @@ class _DriverShellState extends State<DriverShell> {
 
       final point = {
         'tripId': _activeTripCode,
-        'routeId': 'r1',
-        'busNumber': 'LHR-409',
-        'routeCode': 'C-1',
+        'routeId': _assignedRoute?.id,
+        'busNumber': _assignedBusNumber,
+        'routeCode': _assignedRoute?.code ?? 'C-1',
         'lat': _lat,
         'lng': _lng,
         'speed': 32.0,
@@ -59,17 +113,51 @@ class _DriverShellState extends State<DriverShell> {
     setState(() => _isLoading = true);
     try {
       if (!_isTripActive) {
-        final code = await _apiService.startTrip(busId: 'LHR-409', routeId: 'r1');
+        if (_assignedBusId == null || _assignedRoute == null) {
+          await _loadAssignedFleetAndRoute();
+        }
+
+        if (_assignedBusId == null || _assignedRoute == null) {
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              backgroundColor: AppTheme.danger,
+              content: Text('No registered bus & route pair found in MongoDB. Register a bus in Operator Portal first.'),
+            ),
+          );
+          return;
+        }
+
+        final tripId = await _apiService.startTripWithIds(
+          busId: _assignedBusId!,
+          routeId: _assignedRoute!.id,
+          lat: _lat,
+          lng: _lng,
+        );
+
         if (!mounted) return;
         setState(() {
           _isTripActive = true;
-          _activeTripCode = code;
+          _activeTripCode = tripId;
         });
         _startGpsLoop();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: AppTheme.primaryTeal,
+            content: Text(
+              'Active trip started on $_assignedBusNumber! Streaming GPS...',
+              style: const TextStyle(color: AppTheme.background, fontWeight: FontWeight.w700),
+            ),
+          ),
+        );
       } else {
         _gpsTimer?.cancel();
         if (_activeTripCode != null) {
-          await _apiService.endTrip(_activeTripCode!);
+          await _apiService.endTripById(
+            tripId: _activeTripCode!,
+            lat: _lat,
+            lng: _lng,
+          );
         }
         if (!mounted) return;
         setState(() {
@@ -78,7 +166,27 @@ class _DriverShellState extends State<DriverShell> {
           _offlineQueue.clear();
           _isOfflineSimulated = false;
         });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Trip ended and telemetry stopped.')),
+        );
       }
+    } on DioException catch (e) {
+      if (!mounted) return;
+      final serverMsg = e.response?.data ?? e.message;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.danger,
+          content: Text('Trip error (${e.response?.statusCode}): $serverMsg'),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.danger,
+          content: Text('Failed to toggle trip: $e'),
+        ),
+      );
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -87,15 +195,28 @@ class _DriverShellState extends State<DriverShell> {
   Future<void> _toggleConnectionAndFlush() async {
     setState(() => _isOfflineSimulated = !_isOfflineSimulated);
     if (!_isOfflineSimulated && _offlineQueue.isNotEmpty && _activeTripCode != null) {
-      final count = await _apiService.syncOfflineTelemetry(
-        tripId: _activeTripCode!,
-        points: List.from(_offlineQueue),
-      );
-      if (!mounted) return;
-      setState(() => _offlineQueue.clear());
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Reconnected! Flushed $count queued GPS packets to server.')),
-      );
+      try {
+        final count = await _apiService.syncOfflineTelemetry(
+          tripId: _activeTripCode!,
+          points: List<dynamic>.from(_offlineQueue),
+        );
+        if (!mounted) return;
+        setState(() => _offlineQueue.clear());
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: AppTheme.primaryTeal,
+            content: Text(
+              'Reconnected! Flushed $count queued GPS packets to server.',
+              style: const TextStyle(color: AppTheme.background, fontWeight: FontWeight.w700),
+            ),
+          ),
+        );
+      } on DioException catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Sync failed (${e.response?.statusCode}): ${e.response?.data ?? e.message}')),
+        );
+      }
     }
   }
 
@@ -108,6 +229,15 @@ class _DriverShellState extends State<DriverShell> {
 
   @override
   Widget build(BuildContext context) {
+    final routeTitle = _assignedRoute != null
+        ? 'Route ${_assignedRoute!.code} • ${_assignedRoute!.name}'
+        : 'Route C-1 • Johar Town – Liberty Corridor';
+
+    final tripId = _activeTripCode ?? 'LIVE';
+    final shortTripBadge = tripId.length > 6
+        ? tripId.substring(tripId.length - 6).toUpperCase()
+        : tripId;
+
     return Scaffold(
       appBar: AppBar(
         backgroundColor: AppTheme.background,
@@ -146,25 +276,30 @@ class _DriverShellState extends State<DriverShell> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Text(
-                          'Assigned Fleet: LHR-409',
-                          style: TextStyle(color: AppTheme.textPrimary, fontWeight: FontWeight.w800, fontSize: 17),
+                        Expanded(
+                          child: Text(
+                            'Assigned Fleet: $_assignedBusNumber',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(color: AppTheme.textPrimary, fontWeight: FontWeight.w800, fontSize: 17),
+                          ),
                         ),
+                        const SizedBox(width: 8),
                         StatusPill(
-                          text: _isTripActive ? 'ACTIVE ($_activeTripCode)' : 'STANDBY',
+                          text: _isTripActive ? 'ACTIVE ($shortTripBadge)' : 'STANDBY',
                           isLive: _isTripActive,
                         ),
                       ],
                     ),
                     const SizedBox(height: 8),
-                    const Text(
-                      'Route C-1 • Johar Town – Liberty Corridor',
-                      style: TextStyle(color: AppTheme.primaryTeal, fontWeight: FontWeight.w600, fontSize: 13.5),
+                    Text(
+                      routeTitle,
+                      style: const TextStyle(color: AppTheme.primaryTeal, fontWeight: FontWeight.w600, fontSize: 13.5),
                     ),
                     const SizedBox(height: 4),
-                    const Text(
-                      'Operator: Al-Buraq Transit • Capacity: 40 Seats',
-                      style: TextStyle(color: AppTheme.textSecondary, fontSize: 12.5),
+                    Text(
+                      'Operator: $_assignedOperator • Capacity: $_assignedCapacity Seats',
+                      style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12.5),
                     ),
                   ],
                 ),
@@ -187,9 +322,13 @@ class _DriverShellState extends State<DriverShell> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Text(
-                          'Telemetry Stream (3.0s Interval)',
-                          style: TextStyle(color: AppTheme.textPrimary, fontWeight: FontWeight.w700, fontSize: 15),
+                        const Expanded(
+                          child: Text(
+                            'Telemetry Stream (3.0s Interval)',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: AppTheme.textPrimary, fontWeight: FontWeight.w700, fontSize: 15),
+                          ),
                         ),
                         Icon(
                           _isOfflineSimulated ? Icons.cloud_off_rounded : Icons.wifi_tethering_rounded,
